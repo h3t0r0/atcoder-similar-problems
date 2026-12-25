@@ -11,7 +11,7 @@ ROOT=Path(__file__).resolve().parent
 LIMIT=8_000_000
 
 def page(statement='', results=None, error=''):
-    context='<p>終了済みの問題の復習用です。問題文と制約を書いたテキストか、保存した問題ページの HTML を入力してください。解答の入力は不要です。</p>'
+    context='<p>終了済みの問題の復習用です。問題文と制約を書いたテキストか、保存した問題ページの HTML を入力してください。解答の入力は不要です。検索は端末内で完結し、外部サービスに入力を送信しません。</p>'
     entries=''.join('<li><a target="_blank" rel="noreferrer" href="'+escape(r['url'],quote=True)+'">'+escape(r['id']+' '+r['title'])+'</a></li>' for r in (results or []))
     msg=('<p role="alert">'+escape(error)+'</p>') if error else ''
     return ('<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -33,22 +33,37 @@ def handler(ranker):
             self.reply(page(), 200 if self.path=='/' else 404)
         def do_POST(self):
             if self.path!='/': return self.reply(page(error='このページはありません。'),404)
+            stmt=''
             try:
-                size=int(self.headers['Content-Length'])
+                size=int(self.headers.get('Content-Length','0'))
                 if not 0<size<=LIMIT: raise ValueError('入力が長すぎるか空欄です。')
-                form=parse_qs(self.rfile.read(size).decode('utf-8'),max_num_fields=2)
-                stmt=form.get('statement',[''])[0]
+                body=self.rfile.read(size)
+                if len(body)!=size: raise ValueError('入力を最後まで読み取れませんでした。')
+                form=parse_qs(body.decode('utf-8'),max_num_fields=2,keep_blank_values=True)
+                fields=form.get('statement',[])
+                if len(fields)!=1 or not fields[0].strip(): raise ValueError('問題文を入力してください。')
+                stmt=fields[0]
                 return self.reply(page(stmt,ranker.rank(stmt)))
-            except (ValueError,TypeError) as e: return self.reply(page(error=str(e)),400)
+            except (ValueError,TypeError) as e: return self.reply(page(stmt,error=str(e)),400)
     return Handler
 
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--port',type=int,default=8877)
     a=p.parse_args()
-    ranker=Ranker(json.loads(gzip.decompress((ROOT/'model.json.gz').read_bytes())))
-    with ThreadingHTTPServer(('127.0.0.1',a.port),handler(ranker)) as server:
+    try:
+        ranker=Ranker(json.loads(gzip.decompress((ROOT/'model.json.gz').read_bytes())))
+    except (OSError, ValueError, EOFError) as e:
+        p.error(f'モデルを読み込めません。ZIPをフォルダごと解凍してください: {e}')
+    try:
+        server=ThreadingHTTPServer(('127.0.0.1',a.port),handler(ranker))
+    except OSError as e:
+        p.error(f'起動できません。ポートを変えるには --port 8878 を指定してください: {e}')
+    with server:
         print('http://127.0.0.1:'+str(server.server_address[1]),flush=True)
-        server.serve_forever()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 if __name__=='__main__':main()
