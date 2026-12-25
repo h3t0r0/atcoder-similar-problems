@@ -2,7 +2,7 @@
 from collections import Counter
 from math import log1p,sqrt
 from pathlib import Path
-import gzip
+import gzip, hashlib, math
 import argparse,json
 from legacy_lexical import _features,normalize_input,_CONCEPTS
 from bulk_safe import fingerprint
@@ -59,15 +59,40 @@ class Ranker:
         return [dict(id=pid,title=title,url=url,score=round(s+self.data['intercept'],5))
                 for s,lex,pid,title,url in sorted(scored,key=lambda x:(-x[0],-x[1],x[2]))[:top]]
 
+
+def load_model(root=HERE, legacy=False):
+    """Load the released feature index and its separately fitted ranking parameters."""
+    blob=(root/'model.json.gz').read_bytes()
+    fit=json.loads((root/'learned.json').read_text(encoding='utf8'))
+    if fit.get('version')!=1 or fit.get('base_sha256')!=hashlib.sha256(blob).hexdigest():
+        raise ValueError('学習済みモデルと検索索引の版が一致しません。')
+    data=json.loads(gzip.decompress(blob))
+    ps=fit['prior_1e6']
+    if len(ps)!=len(data['candidates']) or any(x is not None and (type(x) is not int or not 0<=x<=1000000) for x in ps):
+        raise ValueError('候補モデルの形式が正しくありません。')
+    if legacy:
+        data['candidates']=[row for row,p in zip(data['candidates'],ps) if p is not None]
+        return data
+    for name in ('mean','scale','coef'):
+        arr=fit[name]
+        if len(arr)!=len(FEATURE_NAMES) or not all(math.isfinite(x) and (name!='scale' or x>0) for x in arr):
+            raise ValueError('学習済み係数の形式が正しくありません。')
+        data[name]=arr
+    if not math.isfinite(fit['intercept']):raise ValueError('切片の形式が正しくありません。')
+    data['intercept']=fit['intercept']
+    data['candidates']=[dict(row,prior=p/1000000) for row,p in zip(data['candidates'],ps) if p is not None]
+    return data
+
 def main():
     p=argparse.ArgumentParser(description='ABC Finder: 終了済みの問題を復習するためのオフライン検索')
     source=p.add_mutually_exclusive_group(required=True)
     source.add_argument('--file',type=Path,help='問題文テキスト、または保存した問題HTML')
     source.add_argument('--text',help='問題文を直接入力')
     p.add_argument('--top',type=int,default=10,choices=range(1,51),metavar='1-50')
+    p.add_argument('--legacy',action='store_true',help='以前の v8 の順位付けを使う（候補は最新版と同じ）')
     a=p.parse_args()
     try:
-        data=json.loads(gzip.decompress((HERE/'model.json.gz').read_bytes()))
+        data=load_model(legacy=a.legacy)
         if a.file:
             with a.file.open(encoding='utf-8-sig') as f: stmt=f.read(2_000_001)
         else: stmt=a.text

@@ -3,9 +3,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from html import escape
 from urllib.parse import parse_qs
 from pathlib import Path
-import gzip
-import argparse, json
-from ranker import Ranker
+import argparse
+from ranker import Ranker, load_model
 
 ROOT=Path(__file__).resolve().parent
 LIMIT=8_000_000
@@ -50,9 +49,10 @@ def handler(ranker):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--port',type=int,default=8877)
+    p.add_argument('--legacy',action='store_true',help='以前の v8 の順位付けを使う（候補は最新版と同じ）')
     a=p.parse_args()
     try:
-        ranker=Ranker(json.loads(gzip.decompress((ROOT/'model.json.gz').read_bytes())))
+        ranker=Ranker(load_model(ROOT,legacy=a.legacy))
     except (OSError, ValueError, EOFError) as e:
         p.error(f'モデルを読み込めません。ZIPをフォルダごと解凍してください: {e}')
     try:
